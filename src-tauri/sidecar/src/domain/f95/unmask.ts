@@ -169,6 +169,37 @@ export function parseF95DlGoResponse(html: string): string | null {
   return dest;
 }
 
+const TOO_SOON_RE =
+  /continue came too soon|please wait a moment and click continue again/i;
+
+/** True when a /dl/ POST body is still a check page or a too-soon warning. */
+export function isF95DlRetryableResponse(html: string): boolean {
+  if (TOO_SOON_RE.test(html)) return true;
+  const $ = cheerio.load(html);
+  const $page = $('[data-xf-init~="f95dl-page"]').first();
+  if (!$page.length) return false;
+  const hasForm =
+    $page.find('form.f95dl-box').length > 0 ||
+    $page.find('.js-f95dlContinue').closest('form').length > 0;
+  return hasForm;
+}
+
+type UnmaskDlOpts = {
+  dlDelayMs?: number;
+  sleepFn?: (ms: number) => Promise<void>;
+};
+
+function resolveDlDelay(waitSeconds: number, opts?: UnmaskDlOpts): number {
+  if (opts?.dlDelayMs !== undefined && Number.isFinite(opts.dlDelayMs)) {
+    return Number(opts.dlDelayMs);
+  }
+  if (process.env.F95_DL_CODE_DELAY_MS) {
+    const n = Number(process.env.F95_DL_CODE_DELAY_MS);
+    if (Number.isFinite(n)) return n;
+  }
+  return f95DlDelayMs(waitSeconds);
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -193,11 +224,48 @@ async function unmaskMaskedUrl(
   return interpretUnmaskJson(body, res.status);
 }
 
+async function postDlForm(
+  http: BrowserClient,
+  page: F95DlPage,
+  referer: string,
+): Promise<{ status: number; body: string }> {
+  const res = await http.post(page.actionUrl, {
+    headers: {
+      'content-type': 'application/x-www-form-urlencoded;charset=UTF-8',
+      'x-requested-with': 'XMLHttpRequest',
+      accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      referer,
+      origin: F95_BASE,
+    },
+    body: new URLSearchParams(page.fields).toString(),
+  });
+  return {
+    status: res.status,
+    body: typeof res.body === 'string' ? res.body : '',
+  };
+}
+
+function interpretDlPostBody(body: string, status: number): UnmaskResult | null {
+  const dest = parseF95DlGoResponse(body);
+  if (dest) return { url: dest, status };
+  const asJson = parseUnmaskResponse(body);
+  if (asJson && typeof asJson.status === 'string') {
+    if (asJson.status === 'ok' && typeof asJson.msg === 'string') {
+      return { url: asJson.msg, status };
+    }
+    // Non-ok JSON statuses (captcha/error) should throw via interpretUnmaskJson.
+    return interpretUnmaskJson(body, status);
+  }
+  return null;
+}
+
 async function unmaskDlUrl(
   http: BrowserClient,
   url: string,
-  delayMs: number,
+  opts?: UnmaskDlOpts,
 ): Promise<UnmaskResult> {
+  const sleepFn = opts?.sleepFn ?? sleep;
+
   const getRes = await http.get(url, {
     headers: {
       accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -230,41 +298,35 @@ async function unmaskDlUrl(
     );
   }
 
-  if (delayMs > 0) await sleep(delayMs);
+  let delay = resolveDlDelay(page.waitSeconds, opts);
+  if (delay > 0) await sleepFn(delay);
 
-  const res = await http.post(page.actionUrl, {
-    headers: {
-      'content-type': 'application/x-www-form-urlencoded;charset=UTF-8',
-      'x-requested-with': 'XMLHttpRequest',
-      accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      referer: url,
-      origin: F95_BASE,
-    },
-    body: new URLSearchParams(page.fields).toString(),
-  });
+  let res = await postDlForm(http, page, url);
+  let interpreted = interpretDlPostBody(res.body, res.status);
+  if (interpreted) return interpreted;
 
-  const body = typeof res.body === 'string' ? res.body : '';
-
-  // Prefer the HTML go-wrapper (current /dl/ response). Fall back to legacy JSON.
-  const dest = parseF95DlGoResponse(body);
-  if (dest) return { url: dest, status: res.status };
-
-  const asJson = parseUnmaskResponse(body);
-  if (asJson && typeof asJson.status === 'string') {
-    return interpretUnmaskJson(body, res.status);
+  if (isF95DlRetryableResponse(res.body)) {
+    const retryPage = parseF95DlPage(res.body, url);
+    if (retryPage && !retryPage.hasCaptcha) {
+      const retryDelay = Math.max(delay, resolveDlDelay(retryPage.waitSeconds, opts));
+      if (retryDelay > 0) await sleepFn(retryDelay);
+      res = await postDlForm(http, retryPage, url);
+      interpreted = interpretDlPostBody(res.body, res.status);
+      if (interpreted) return interpreted;
+    }
   }
 
-  if (/login\b|sign-?in|please\s+log/i.test(body.slice(0, 4000))) {
+  if (/login\b|sign-?in|please\s+log/i.test(res.body.slice(0, 4000))) {
     throw new RpcError(
       RPC_ERROR.NOT_INITIALIZED,
       'dl POST hit the login page; session expired — please re-login',
     );
   }
 
-  const head = body.slice(0, 240).replace(/\s+/g, ' ').trim();
+  const head = res.body.slice(0, 240).replace(/\s+/g, ' ').trim();
   throw new RpcError(
     RPC_ERROR.INTERNAL,
-    `unmask /dl/ POST returned no destination (status ${res.status}). Body head: ${head}`,
+    `unmask /dl/ POST returned no destination after retry (status ${res.status}). Body head: ${head}`,
   );
 }
 
@@ -306,20 +368,16 @@ function interpretUnmaskJson(body: string, status: number): UnmaskResult {
 /**
  * Resolve an F95 gated download URL to the real hoster link.
  * - `/masked/…` — legacy JSON xhr=1&download=1 POST
- * - `/dl/…` — GET interstitial, decode data-code, POST form, read f95dl-go
+ * - `/dl/…` — GET interstitial, honor data-wait, decode data-code, POST form,
+ *   retry once on still-check / too-soon, read f95dl-go
  */
 export async function unmaskUrl(
   http: BrowserClient,
   url: string,
-  opts?: { dlDelayMs?: number },
+  opts?: { dlDelayMs?: number; sleepFn?: (ms: number) => Promise<void> },
 ): Promise<UnmaskResult> {
   if (isF95DlUrl(url)) {
-    const delay =
-      opts?.dlDelayMs ??
-      (process.env.F95_DL_CODE_DELAY_MS
-        ? Number(process.env.F95_DL_CODE_DELAY_MS)
-        : F95_DL_CODE_DELAY_MS);
-    return unmaskDlUrl(http, url, Number.isFinite(delay) ? delay : F95_DL_CODE_DELAY_MS);
+    return unmaskDlUrl(http, url, opts);
   }
   return unmaskMaskedUrl(http, url);
 }

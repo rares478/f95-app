@@ -4,9 +4,11 @@ import {
   decodeF95DlCode,
   f95DlDelayMs,
   inferRefererFromMasked,
+  isF95DlRetryableResponse,
   parseF95DlGoResponse,
   parseF95DlPage,
   parseUnmaskResponse,
+  unmaskUrl,
 } from '../domain/f95/unmask';
 import { isCloudflareInterstitial, assertNotCloudflareChallenge, isBotChallengePage } from '../shared/cloudflare';
 import { RpcError } from '../rpc';
@@ -188,6 +190,87 @@ describe('unmask', () => {
     expect(parsed!.actionUrl).toBe(
       'https://f95zone.to/dl/2841383/?u=1&k=a&r=1&t=b',
     );
+  });
+
+  it('detects still-check / too-soon /dl/ responses as retryable', () => {
+    expect(
+      isF95DlRetryableResponse(`
+      <div data-xf-init="f95dl-page" data-wait="5">
+        <form class="f95dl-box" method="post" action="/dl/1/">
+          <button class="js-f95dlContinue" type="submit">Continue</button>
+        </form>
+      </div>`),
+    ).toBe(true);
+
+    expect(
+      isF95DlRetryableResponse(`
+      <div class="blockMessage blockMessage--warning">
+        Your continue came too soon. Please wait a moment and click Continue again.
+      </div>`),
+    ).toBe(true);
+
+    expect(
+      isF95DlRetryableResponse(`
+      <div data-xf-init="f95dl-go" data-url="https://pixeldrain.com/u/abc"></div>`),
+    ).toBe(false);
+  });
+
+  it('unmaskUrl waits using data-wait and retries once on still-check', async () => {
+    const secret1 = '111.aaa';
+    const secret2 = '222.bbb';
+    const enc = (s: string) =>
+      `c${Buffer.from(s.split('').reverse().join(''), 'utf8').toString('base64')}`;
+
+    const checkPage = (secret: string, wait: number) => `
+    <html data-csrf="tok">
+      <div data-xf-init="f95dl-page" data-code="${enc(secret)}" data-wait="${wait}">
+        <form class="f95dl-box" method="post" action="/dl/2841383/">
+          <input type="hidden" name="_xfToken" value="tok" />
+          <input type="hidden" name="had_check" value="0" />
+          <input type="hidden" name="w" class="js-f95dlCode" value="" />
+          <button type="submit" class="js-f95dlContinue">Continue</button>
+        </form>
+      </div>
+    </html>`;
+
+    const goPage = `
+    <div data-xf-init="f95dl-go" data-url="https://bzzhr.to/abc123"></div>`;
+
+    const posts: Array<{ body: string }> = [];
+    const sleeps: number[] = [];
+
+    const http = {
+      async get() {
+        return { status: 200, body: checkPage(secret1, 5) };
+      },
+      async post(_url: string, init?: { body?: string }) {
+        posts.push({ body: String(init?.body ?? '') });
+        if (posts.length === 1) {
+          return { status: 200, body: checkPage(secret2, 5) };
+        }
+        return { status: 200, body: goPage };
+      },
+    };
+
+    const prev = process.env.F95_DL_CODE_DELAY_MS;
+    process.env.F95_DL_CODE_DELAY_MS = '0';
+    try {
+      const result = await unmaskUrl(http as any, 'https://f95zone.to/dl/2841383/?u=1&k=a&r=1&t=b', {
+        dlDelayMs: 0,
+        sleepFn: async (ms: number) => {
+          sleeps.push(ms);
+        },
+      });
+      expect(result.url).toBe('https://bzzhr.to/abc123');
+      expect(posts).toHaveLength(2);
+      expect(posts[0].body).toContain(`w=${encodeURIComponent(secret1)}`);
+      expect(posts[1].body).toContain(`w=${encodeURIComponent(secret2)}`);
+      expect(posts[0].body).toContain('had_check=1');
+      expect(posts[1].body).toContain('had_check=1');
+    } finally {
+      if (prev === undefined) delete process.env.F95_DL_CODE_DELAY_MS;
+      else process.env.F95_DL_CODE_DELAY_MS = prev;
+    }
   });
 });
 
