@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { classifyHost } from '../domain/game/hosts';
 import {
   decodeF95DlCode,
+  f95DlDelayMs,
   inferRefererFromMasked,
   parseF95DlGoResponse,
   parseF95DlPage,
@@ -141,11 +142,52 @@ describe('unmask', () => {
     expect(parsed!.fields.had_check).toBe('1');
     expect(parsed!.fields._xfToken).toBe('csrf-token');
     expect(parsed!.hasCaptcha).toBe(false);
+    expect(parsed!.waitSeconds).toBe(0);
 
     const goHtml = `
       <div data-xf-init="f95dl-go"
            data-url="https://pixeldrain.com/u/abc123"></div>`;
     expect(parseF95DlGoResponse(goHtml)).toBe('https://pixeldrain.com/u/abc123');
+  });
+
+  it('computes /dl/ delay from data-wait with floor and buffer', () => {
+    expect(f95DlDelayMs(0)).toBe(2200);
+    expect(f95DlDelayMs(5)).toBe(5200);
+    expect(f95DlDelayMs(1)).toBe(2200); // 1000+200 < 2200
+    expect(f95DlDelayMs(NaN)).toBe(2200);
+    expect(f95DlDelayMs(-1)).toBe(2200);
+  });
+
+  it('parses live-shaped /dl/ page with data-wait and name=w', () => {
+    const secret = '1000000000.fixtureWaitCode';
+    const encoded = `c${Buffer.from(secret.split('').reverse().join(''), 'utf8').toString('base64')}`;
+    const pageHtml = `
+      <html data-csrf="csrf-token">
+        <div class="f95dl-page" data-xf-init="f95dl-page"
+             data-code="${encoded}" data-wait="5" data-auto="5">
+          <form class="f95dl-box" action="/dl/2841383/?u=1&k=a&r=1&t=b" method="post">
+            <input type="hidden" name="_xfToken" value="csrf-token" />
+            <input type="hidden" name="had_check" value="0" />
+            <input type="hidden" name="w" value="${secret}" class="js-f95dlCode" />
+            <button type="submit" class="button button--primary f95dl-continue js-f95dlContinue">
+              <span class="button-text">Continue</span>
+            </button>
+          </form>
+        </div>
+      </html>`;
+    const parsed = parseF95DlPage(
+      pageHtml,
+      'https://f95zone.to/dl/2841383/?u=1&k=a&r=1&t=b',
+    );
+    expect(parsed).not.toBeNull();
+    expect(parsed!.waitSeconds).toBe(5);
+    expect(parsed!.fields.w).toBe(secret);
+    expect(parsed!.fields.code).toBeUndefined();
+    expect(parsed!.fields.had_check).toBe('1');
+    expect(parsed!.fields._xfToken).toBe('csrf-token');
+    expect(parsed!.actionUrl).toBe(
+      'https://f95zone.to/dl/2841383/?u=1&k=a&r=1&t=b',
+    );
   });
 });
 

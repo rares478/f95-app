@@ -18,10 +18,29 @@ export interface F95DlPage {
   actionUrl: string;
   fields: Record<string, string>;
   hasCaptcha: boolean;
+  waitSeconds: number;
 }
 
 /** Minimum wait before POSTing the /dl/ form (matches F95 client-side gate). */
 export const F95_DL_CODE_DELAY_MS = 2200;
+
+/** Buffer added on top of data-wait seconds (matches working clients). */
+export const F95_DL_WAIT_BUFFER_MS = 200;
+
+/**
+ * Client wait before POSTing /dl/. Floor is F95_DL_CODE_DELAY_MS;
+ * when data-wait is longer, use waitSeconds*1000 + buffer.
+ */
+export function f95DlDelayMs(waitSeconds: number): number {
+  const secs =
+    typeof waitSeconds === 'number' && Number.isFinite(waitSeconds) && waitSeconds > 0
+      ? waitSeconds
+      : 0;
+  return Math.max(
+    F95_DL_CODE_DELAY_MS,
+    Math.ceil(secs * 1000) + F95_DL_WAIT_BUFFER_MS,
+  );
+}
 
 /** /masked/<host>/<threadId>/<post>/... → the thread page, useful as Referer. */
 export function inferRefererFromMasked(url: string): string | null {
@@ -73,6 +92,10 @@ export function parseF95DlPage(html: string, pageUrl: string): F95DlPage | null 
   const $ = cheerio.load(html);
   const $page = $('[data-xf-init~="f95dl-page"]').first();
   if (!$page.length) return null;
+
+  const waitRaw = Number($page.attr('data-wait') ?? 0);
+  const waitSeconds =
+    Number.isFinite(waitRaw) && waitRaw > 0 ? waitRaw : 0;
 
   const $button = $page.find('.js-f95dlContinue').first();
   const $form = (
@@ -132,7 +155,7 @@ export function parseF95DlPage(html: string, pageUrl: string): F95DlPage | null 
     ).length,
   );
 
-  return { actionUrl, fields, hasCaptcha };
+  return { actionUrl, fields, hasCaptcha, waitSeconds };
 }
 
 /** Pull the destination hoster URL from a `/dl/` POST HTML response. */
