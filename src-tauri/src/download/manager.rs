@@ -14,7 +14,11 @@ use super::resolvers::{
 use super::stream::{hash_existing, hash_file, parse_content_range_total, with_part_ext};
 use super::types::{ResolveResult, ResolvedFileOption};
 use super::util::check_authoritative_size;
+use crate::commands::AppState;
 use crate::error::AppError;
+use crate::f95_api::config::use_f95_api;
+use crate::f95_api::methods as f95_api_methods;
+use crate::f95_api::process as f95_api_process;
 use crate::sidecar::SidecarClient;
 use crate::uploadhaven::UploadHavenSession;
 use futures_util::StreamExt;
@@ -26,7 +30,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager as TauriManager};
 use tokio::fs::{self, OpenOptions};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{Mutex, RwLock};
@@ -649,7 +653,15 @@ impl Manager {
         // masked URL itself (the user lands on the F95 interstitial, solves
         // the captcha, and continues to the host).
         let target_url = if is_f95_masked(&source_url) {
-            match sidecar.unmask_url(&source_url).await {
+            let unmask = if use_f95_api() {
+                let state = app.state::<AppState>();
+                let client =
+                    f95_api_process::ensure(&state.f95_api, &state.f95_api_config).await?;
+                f95_api_methods::unmask_via_api(&client, &source_url).await
+            } else {
+                sidecar.unmask_url(&source_url).await
+            };
+            match unmask {
                 Ok(res) => {
                     let unmasked = res.url;
                     crate::dev_debug::log(Some(&app), "unmask", format!("ok → {unmasked}"));

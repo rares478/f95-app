@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use super::client::F95ApiClient;
 use crate::error::AppError;
-use crate::sidecar::ProfileDto;
+use crate::sidecar::{ProfileDto, UnmaskResult};
 
 /// Session payload from `GET /v1/auth/session`.
 #[derive(Debug, Clone, Deserialize)]
@@ -296,6 +296,39 @@ pub async fn unwatch_thread(
     client.delete_json(&unwatch_thread_path(thread_id)).await
 }
 
+// --- Link unmask -------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct UnmaskApiBody {
+    url: String,
+    #[allow(dead_code)]
+    status: i64,
+}
+
+/// Map f95-api `{ url, status }` JSON onto the existing sidecar `UnmaskResult`.
+pub fn parse_unmask_api_response(value: &serde_json::Value) -> Result<UnmaskResult, AppError> {
+    let body: UnmaskApiBody = serde_json::from_value(value.clone()).map_err(|e| {
+        AppError::Protocol(format!("f95-api unmask response missing url: {e}"))
+    })?;
+    if body.url.trim().is_empty() {
+        return Err(AppError::Protocol(
+            "f95-api unmask response missing url".into(),
+        ));
+    }
+    Ok(UnmaskResult { url: body.url })
+}
+
+/// `POST /v1/links/unmask` `{ url }` → `{ url, status }` mapped to `UnmaskResult`.
+pub async fn unmask_via_api(
+    client: &F95ApiClient,
+    url: &str,
+) -> Result<UnmaskResult, AppError> {
+    let value: serde_json::Value = client
+        .post_json("/v1/links/unmask", &serde_json::json!({ "url": url }))
+        .await?;
+    parse_unmask_api_response(&value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,5 +429,26 @@ mod tests {
     fn unwatch_thread_path_matches_watch_path() {
         assert_eq!(unwatch_thread_path("99"), watch_thread_path("99"));
         assert_eq!(unwatch_thread_path("99"), "/v1/watch/99");
+    }
+
+    #[test]
+    fn unmask_via_api_maps_url_and_status_to_unmask_result() {
+        let body = json!({
+            "url": "https://pixeldrain.com/u/abc",
+            "status": 200,
+        });
+        let result = parse_unmask_api_response(&body).expect("valid unmask body");
+        assert_eq!(result.url, "https://pixeldrain.com/u/abc");
+    }
+
+    #[test]
+    fn unmask_via_api_rejects_missing_url() {
+        let body = json!({ "status": 200 });
+        let err = parse_unmask_api_response(&body).expect_err("url required");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("url") || msg.contains("missing") || msg.contains("protocol"),
+            "msg={msg}"
+        );
     }
 }
