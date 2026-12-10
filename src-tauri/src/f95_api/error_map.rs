@@ -34,13 +34,7 @@ fn map_parsed(parsed: ApiErrorBody) -> AppError {
     };
 
     match parsed.code.as_str() {
-        "AUTH_REQUIRED" => {
-            if is_loginish(&message) {
-                AppError::InvalidCredentials(message)
-            } else {
-                AppError::Protocol(format!("auth required: {message}"))
-            }
-        }
+        "AUTH_REQUIRED" => map_auth_required(message),
         "UNAUTHORIZED" => AppError::Protocol(format!("unauthorized: {message}")),
         "RESOLVER_BLOCKED" => AppError::Cloudflare(message),
         "UPSTREAM_UNAVAILABLE" | "UPSTREAM_RATE_LIMITED" => {
@@ -54,12 +48,25 @@ fn map_parsed(parsed: ApiErrorBody) -> AppError {
     }
 }
 
-fn is_loginish(message: &str) -> bool {
+/// Map `AUTH_REQUIRED` without treating session / login-page redirects as bad credentials.
+///
+/// Order: 2FA hint → allowlisted credential failures → everything else as session Protocol.
+fn map_auth_required(message: String) -> AppError {
     let lower = message.to_ascii_lowercase();
-    lower.contains("login")
-        || lower.contains("credential")
-        || lower.contains("password")
-        || lower.contains("invalid user")
+    if lower.contains("two-factor") {
+        AppError::TwoFactorRequired
+    } else if is_credential_failure(&lower) {
+        AppError::InvalidCredentials(message)
+    } else {
+        AppError::Protocol(format!("auth required: {message}"))
+    }
+}
+
+/// Exact allowlist of f95-api login credential-failure messages (case-insensitive).
+/// Do **not** use naive `contains("login")` — session strings mention login pages / re-login.
+fn is_credential_failure(lower: &str) -> bool {
+    const ALLOWLIST: &[&str] = &["invalid credentials"];
+    ALLOWLIST.iter().any(|allowed| lower == *allowed)
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -76,14 +83,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn maps_auth_required() {
+    fn maps_auth_required_invalid_credentials() {
         let err = map_api_error(
             401,
-            r#"{"code":"AUTH_REQUIRED","message":"login","retryable":false}"#,
+            r#"{"code":"AUTH_REQUIRED","message":"invalid credentials","retryable":false}"#,
         );
         match err {
-            AppError::InvalidCredentials(msg) => assert_eq!(msg, "login"),
+            AppError::InvalidCredentials(msg) => assert_eq!(msg, "invalid credentials"),
             other => panic!("expected InvalidCredentials, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn maps_auth_required_two_factor() {
+        let err = map_api_error(
+            401,
+            r#"{"code":"AUTH_REQUIRED","message":"two-factor authentication required","retryable":false}"#,
+        );
+        match err {
+            AppError::TwoFactorRequired => {}
+            other => panic!("expected TwoFactorRequired, got {other:?}"),
         }
     }
 
@@ -98,6 +117,59 @@ mod tests {
                 assert!(msg.contains("not logged in"), "msg={msg}");
             }
             other => panic!("expected Protocol for session AUTH_REQUIRED, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn maps_auth_required_dl_login_page_session_to_protocol() {
+        // Real f95-api unmask string — must NOT become InvalidCredentials via contains("login").
+        let message = "dl URL hit the login page; session expired — please re-login";
+        let body = format!(
+            r#"{{"code":"AUTH_REQUIRED","message":"{message}","retryable":false}}"#
+        );
+        let err = map_api_error(401, &body);
+        match err {
+            AppError::Protocol(msg) => {
+                assert!(msg.contains(message), "msg={msg}");
+            }
+            other => panic!(
+                "expected Protocol for session login-page AUTH_REQUIRED, got {other:?}"
+            ),
+        }
+    }
+
+    #[test]
+    fn maps_auth_required_dl_post_and_masked_login_page_to_protocol() {
+        for message in [
+            "dl POST hit the login page; session expired — please re-login",
+            "masked URL hit the login page; session expired — please re-login",
+            "login appeared to succeed but account page does not show a user",
+        ] {
+            let body = format!(
+                r#"{{"code":"AUTH_REQUIRED","message":"{message}","retryable":false}}"#
+            );
+            let err = map_api_error(401, &body);
+            match err {
+                AppError::Protocol(msg) => {
+                    assert!(msg.contains(message), "msg={msg}");
+                }
+                other => panic!(
+                    "expected Protocol for {message:?}, got {other:?}"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn maps_auth_required_bare_login_word_to_protocol() {
+        // Brief sample "login" is not an allowlisted credential failure.
+        let err = map_api_error(
+            401,
+            r#"{"code":"AUTH_REQUIRED","message":"login","retryable":false}"#,
+        );
+        match err {
+            AppError::Protocol(msg) => assert!(msg.contains("login"), "msg={msg}"),
+            other => panic!("expected Protocol, got {other:?}"),
         }
     }
 
