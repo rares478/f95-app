@@ -112,9 +112,120 @@ pub async fn ping_health(client: &F95ApiClient) -> Result<(), AppError> {
     Ok(())
 }
 
+const SAM_SCALAR_KEYS: &[&str] = &[
+    "category", "page", "rows", "sort", "order", "search", "tagtype",
+];
+const SAM_ARRAY_KEYS: &[&str] = &["prefixes", "noprefixes", "tags", "notags"];
+
+/// Percent-encode a query component (`application/x-www-form-urlencoded` style).
+fn encode_query_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn push_query_pair(buf: &mut String, key: &str, value: &str) {
+    if !buf.is_empty() {
+        buf.push('&');
+    }
+    buf.push_str(key);
+    buf.push('=');
+    buf.push_str(&encode_query_component(value));
+}
+
+fn scalar_to_query_str(v: &serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        }
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// Build query string for `GET /v1/sam/list` from a SamFilters-shaped JSON object.
+///
+/// Array fields use `key[]=id` (accepted by f95-api alongside bare `key=`).
+pub fn sam_filters_query(filters: &serde_json::Value) -> String {
+    let mut q = String::new();
+    let obj = match filters.as_object() {
+        Some(o) => o,
+        None => return q,
+    };
+
+    for key in SAM_SCALAR_KEYS {
+        if let Some(v) = obj.get(*key) {
+            if let Some(s) = scalar_to_query_str(v) {
+                push_query_pair(&mut q, key, &s);
+            }
+        }
+    }
+
+    for key in SAM_ARRAY_KEYS {
+        let Some(arr) = obj.get(*key).and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let bracket_key = format!("{key}[]");
+        for item in arr {
+            if let Some(s) = scalar_to_query_str(item) {
+                push_query_pair(&mut q, &bracket_key, &s);
+            }
+        }
+    }
+
+    q
+}
+
+/// `GET /v1/sam/list?...` — pass-through JSON `Value` (SamPage-shaped).
+pub async fn sam_list(
+    client: &F95ApiClient,
+    filters: &serde_json::Value,
+) -> Result<serde_json::Value, AppError> {
+    let q = sam_filters_query(filters);
+    let path = if q.is_empty() {
+        "/v1/sam/list".to_string()
+    } else {
+        format!("/v1/sam/list?{q}")
+    };
+    client.get_json(&path).await
+}
+
+/// `GET /v1/sam/options?category=...` — pass-through JSON `Value`.
+pub async fn sam_options(
+    client: &F95ApiClient,
+    category: &str,
+) -> Result<serde_json::Value, AppError> {
+    let cat = if category.trim().is_empty() {
+        "games"
+    } else {
+        category.trim()
+    };
+    let path = format!(
+        "/v1/sam/options?category={}",
+        encode_query_component(cat)
+    );
+    client.get_json(&path).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn profile_from_session_fills_required_fields() {
@@ -132,5 +243,48 @@ mod tests {
         assert!(p.tags.is_empty());
         assert!(p.activity.is_empty());
         assert!(p.extra_stats.is_empty());
+    }
+
+    #[test]
+    fn sam_filters_query_serializes_scalars_and_tag_arrays() {
+        let filters = json!({
+            "category": "games",
+            "page": 2,
+            "rows": 30,
+            "sort": "likes",
+            "order": "desc",
+            "search": "hello world",
+            "tagtype": "and",
+            "tags": [11, 22],
+            "notags": [33],
+            "prefixes": [101, 102],
+            "noprefixes": [201],
+        });
+        let q = sam_filters_query(&filters);
+        assert!(q.contains("category=games"), "q={q}");
+        assert!(q.contains("page=2"), "q={q}");
+        assert!(q.contains("rows=30"), "q={q}");
+        assert!(q.contains("sort=likes"), "q={q}");
+        assert!(q.contains("order=desc"), "q={q}");
+        assert!(q.contains("search=hello+world") || q.contains("search=hello%20world"), "q={q}");
+        assert!(q.contains("tagtype=and"), "q={q}");
+        assert!(q.contains("tags[]=11") || q.contains("tags=11"), "q={q}");
+        assert!(q.contains("tags[]=22") || q.contains("tags=22"), "q={q}");
+        assert!(q.contains("notags[]=33") || q.contains("notags=33"), "q={q}");
+        assert!(q.contains("prefixes[]=101") || q.contains("prefixes=101"), "q={q}");
+        assert!(q.contains("prefixes[]=102") || q.contains("prefixes=102"), "q={q}");
+        assert!(q.contains("noprefixes[]=201") || q.contains("noprefixes=201"), "q={q}");
+    }
+
+    #[test]
+    fn sam_filters_query_skips_empty_and_null() {
+        let filters = json!({
+            "category": "mods",
+            "search": "",
+            "tags": [],
+            "page": null,
+        });
+        let q = sam_filters_query(&filters);
+        assert_eq!(q, "category=mods");
     }
 }
