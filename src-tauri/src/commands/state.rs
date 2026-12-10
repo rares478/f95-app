@@ -15,9 +15,7 @@ pub use crate::sidecar::ProfileDto;
 pub struct AppState {
     pub sidecar: AsyncMutex<Option<Arc<SidecarClient>>>,
     /// Attached/spawned local f95-api (only used when `USE_F95_API` is set).
-    #[allow(dead_code)] // consumed by ensure_f95_api (later command branching)
     pub f95_api: AsyncMutex<Option<F95ApiHandle>>,
-    #[allow(dead_code)] // consumed by ensure_f95_api (later command branching)
     pub f95_api_config: F95ApiConfig,
     pub session_dir: PathBuf,
     pub sidecar_path: PathBuf,
@@ -55,7 +53,6 @@ pub(crate) async fn ensure_sidecar(state: &AppState) -> Result<Arc<SidecarClient
 }
 
 /// Ensure local f95-api is reachable (reuse or spawn) and return its HTTP client.
-#[allow(dead_code)] // wired by later USE_F95_API command branching
 pub async fn ensure_f95_api(state: &AppState) -> Result<Arc<F95ApiClient>, AppError> {
     f95_api::process::ensure(&state.f95_api, &state.f95_api_config).await
 }

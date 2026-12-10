@@ -1,5 +1,6 @@
-use super::state::{ensure_sidecar, AppState, ProfileDto};
+use super::state::{ensure_f95_api, ensure_sidecar, AppState, ProfileDto};
 use crate::error::AppError;
+use crate::f95_api::{config::use_f95_api, methods as api};
 use crate::sidecar;
 use serde_json::Value;
 use tauri::State;
@@ -23,6 +24,26 @@ pub async fn login(
     username: String,
     password: String,
 ) -> Result<(), AppError> {
+    if use_f95_api() {
+        let client = match ensure_f95_api(&state).await {
+            Ok(client) => client,
+            Err(e) => {
+                crate::app_log::warn("auth", format!("login failed: {}", auth_fail_label(&e)));
+                return Err(e);
+            }
+        };
+        return match api::login(&client, &username, &password).await {
+            Ok(()) => {
+                crate::app_log::info("auth", "login ok");
+                Ok(())
+            }
+            Err(e) => {
+                crate::app_log::warn("auth", format!("login failed: {}", auth_fail_label(&e)));
+                Err(e)
+            }
+        };
+    }
+
     let client = match ensure_sidecar(&state).await {
         Ok(client) => client,
         Err(e) => {
@@ -44,6 +65,10 @@ pub async fn login(
 
 #[tauri::command]
 pub async fn get_profile(state: State<'_, AppState>) -> Result<ProfileDto, AppError> {
+    if use_f95_api() {
+        let client = ensure_f95_api(&state).await?;
+        return api::get_profile(&client).await;
+    }
     let client = ensure_sidecar(&state).await?;
     client.get_profile().await
 }
@@ -84,27 +109,70 @@ pub async fn get_member_activity(
 /// queue, this is the only way to "warm up" the process without letting a
 /// slow real RPC (which would call out to F95Zone) sit in front of the
 /// user's next action.
+///
+/// When `USE_F95_API` is set, warms the local HTTP API via `GET /v1/health`
+/// instead of spawning the Node sidecar.
 #[tauri::command]
 pub async fn ping_sidecar(state: State<'_, AppState>) -> Result<(), AppError> {
+    if use_f95_api() {
+        let client = ensure_f95_api(&state).await?;
+        return api::ping_health(&client).await;
+    }
     let client = ensure_sidecar(&state).await?;
     client.ping().await
 }
 
 #[tauri::command]
 pub async fn is_logged_in(state: State<'_, AppState>) -> Result<bool, AppError> {
+    if use_f95_api() {
+        let client = ensure_f95_api(&state).await?;
+        return api::is_logged_in(&client).await;
+    }
     let client = ensure_sidecar(&state).await?;
     client.is_logged_in().await
 }
 
-/// True when persisted F95 session cookies exist on disk (no network call).
+/// True when persisted F95 session cookies exist on disk (no network call),
+/// or — in HTTP mode — when `GET /v1/auth/session` reports authenticated
+/// (prefer API session; still OR with the local file check).
+///
+/// Returns `Result` because Tauri async commands with `State` must; failures
+/// probing the API fall back to the local file check rather than erroring.
 #[tauri::command]
-pub fn has_local_session(state: State<'_, AppState>) -> bool {
-    state.session_dir.join("default.json").is_file()
+pub async fn has_local_session(state: State<'_, AppState>) -> Result<bool, AppError> {
+    let local = state.session_dir.join("default.json").is_file();
+    if !use_f95_api() {
+        return Ok(local);
+    }
+    Ok(match ensure_f95_api(&state).await {
+        Ok(client) => match api::get_session(&client).await {
+            Ok(session) if session.authenticated => true,
+            _ => local,
+        },
+        Err(_) => local,
+    })
 }
 
 #[tauri::command]
 pub async fn logout(state: State<'_, AppState>) -> Result<(), AppError> {
     crate::app_log::info("auth", "logout");
+    if use_f95_api() {
+        // Prefer server-side jar clear via f95-api; local teardown always follows.
+        if let Ok(client) = ensure_f95_api(&state).await {
+            if let Err(e) = api::logout(&client).await {
+                crate::app_log::warn(
+                    "auth",
+                    format!("f95-api logout failed: {}", auth_fail_label(&e)),
+                );
+            }
+        }
+        let session_file = state.session_dir.join("default.json");
+        let _ = std::fs::remove_file(&session_file);
+        // Kill Node sidecar only if a prior non-HTTP path had started it.
+        sidecar::kill(&state.sidecar).await;
+        return Ok(());
+    }
+
     // Fast path: the user wants the app to react NOW, not wait for a
     // round-trip to F95Zone. We do the local teardown synchronously
     // (kill sidecar + delete session file) and fire the F95 POST in the
