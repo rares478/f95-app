@@ -1,10 +1,15 @@
-use super::state::{ensure_sidecar, AppState};
+use super::state::{ensure_f95_api, ensure_sidecar, AppState};
 use crate::error::AppError;
+use crate::f95_api::{config::use_f95_api, game as api_game};
 use serde_json::{json, Value};
 use tauri::State;
 
 #[tauri::command]
 pub async fn game_detail(state: State<'_, AppState>, thread_id: String) -> Result<Value, AppError> {
+    if use_f95_api() {
+        let client = ensure_f95_api(&state).await?;
+        return api_game::game_detail_via_api(&client, &thread_id).await;
+    }
     let client = ensure_sidecar(&state).await?;
     client.game_detail(&thread_id).await
 }

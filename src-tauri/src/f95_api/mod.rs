@@ -4,5 +4,6 @@
 pub mod client;
 pub mod config;
 pub mod error_map;
+pub mod game;
 pub mod methods;
 pub mod process;
