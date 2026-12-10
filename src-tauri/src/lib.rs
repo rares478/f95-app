@@ -409,6 +409,7 @@ pub fn run() {
                         sidecar.kill_now();
                     }
                 }
+                crate::f95_api::process::kill_try_lock(&state.f95_api);
             }
         });
 }

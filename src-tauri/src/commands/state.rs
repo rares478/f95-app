@@ -1,6 +1,7 @@
 use crate::download::Manager as DownloadManager;
 use crate::error::AppError;
 use crate::extract_jobs::ExtractCancelRegistry;
+use crate::f95_api::{self, client::F95ApiClient, config::F95ApiConfig, process::F95ApiHandle};
 use crate::launcher::LauncherManager;
 use crate::mover::MoveManager;
 use crate::sidecar::{self, SidecarClient};
@@ -13,6 +14,11 @@ pub use crate::sidecar::ProfileDto;
 
 pub struct AppState {
     pub sidecar: AsyncMutex<Option<Arc<SidecarClient>>>,
+    /// Attached/spawned local f95-api (only used when `USE_F95_API` is set).
+    #[allow(dead_code)] // consumed by ensure_f95_api (later command branching)
+    pub f95_api: AsyncMutex<Option<F95ApiHandle>>,
+    #[allow(dead_code)] // consumed by ensure_f95_api (later command branching)
+    pub f95_api_config: F95ApiConfig,
     pub session_dir: PathBuf,
     pub sidecar_path: PathBuf,
     pub downloads_dir: PathBuf,
@@ -48,6 +54,12 @@ pub(crate) async fn ensure_sidecar(state: &AppState) -> Result<Arc<SidecarClient
     .await
 }
 
+/// Ensure local f95-api is reachable (reuse or spawn) and return its HTTP client.
+#[allow(dead_code)] // wired by later USE_F95_API command branching
+pub async fn ensure_f95_api(state: &AppState) -> Result<Arc<F95ApiClient>, AppError> {
+    f95_api::process::ensure(&state.f95_api, &state.f95_api_config).await
+}
+
 pub fn build_state(app: &AppHandle) -> Result<AppState, AppError> {
     let local = app
         .path()
@@ -60,11 +72,14 @@ pub fn build_state(app: &AppHandle) -> Result<AppState, AppError> {
     std::fs::create_dir_all(&downloads_dir)?;
 
     let sidecar_path = sidecar::resolve_sidecar_path()?;
+    let f95_api_config = f95_api::config::load_config();
     let downloader = Arc::new(DownloadManager::new(downloads_dir.clone()));
     let launcher = Arc::new(LauncherManager::new());
     let mover = Arc::new(MoveManager::new());
     Ok(AppState {
         sidecar: AsyncMutex::new(None),
+        f95_api: AsyncMutex::new(None),
+        f95_api_config,
         session_dir,
         sidecar_path,
         downloads_dir,
