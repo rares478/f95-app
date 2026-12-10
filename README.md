@@ -138,6 +138,48 @@ The sidecar and frontend share an HTTP client package. Two setups:
 
 **npm / release** — root `package.json` pulls `browser-rest-api@^1.0.0` from the registry. Point the sidecar to the same published version for release builds.
 
+### F95 API mode (optional dual-run)
+
+By default the app still talks to F95Zone through the Node sidecar. Set `USE_F95_API=1` only when you want MVP traffic (auth, SAM, game detail, alerts, watch list, `/dl/` unmask) to go through the local [f95-api](https://github.com/rares478/f95-api) HTTP service on `127.0.0.1:17895`. Unset / false keeps the sidecar path.
+
+**1. Run f95-api** (sibling repo, e.g. `F:\f95-api`):
+
+```bash
+cd ../f95-api
+cp .env.example .env   # set API_TOKEN; PORT=17895
+npm install
+npm run dev
+```
+
+**2. Run the desktop app** with a matching token (PowerShell):
+
+```powershell
+$env:USE_F95_API = "1"
+$env:F95_API_TOKEN = "<same value as f95-api API_TOKEN>"
+# optional: $env:F95_API_DIR = "F:\f95-api"   # defaults to sibling ../f95-api
+npm run tauri dev
+```
+
+| Variable | Required? | Notes |
+|----------|-----------|--------|
+| `USE_F95_API` | to enable | Truthy: `1` / `true` / `yes`. **Not the default.** |
+| `F95_API_TOKEN` | yes when enabling | Must equal f95-api `API_TOKEN`. If unset, the app generates a process-local token and can spawn f95-api with it — prefer an explicit shared token for dual-run. |
+| `F95_API_DIR` | no | Path to the f95-api checkout; default is sibling `../f95-api`. |
+
+If nothing is listening on `:17895`, the app may spawn f95-api from `F95_API_DIR` (passing `API_TOKEN` / `PORT`). Prefer starting f95-api yourself during development so logs are visible.
+
+**Smoke checklist** (with `USE_F95_API=1`):
+
+1. Login
+2. Store browse (SAM list / filters)
+3. Open a classic (legacy) game thread
+4. Open a newui game thread
+5. Alerts badge and alerts list
+6. Watched threads list
+7. Start a download whose F95 link hits `/dl/` unmask
+
+**Non-MVP still uses the sidecar.** Forum search, PMs/conversations, thread replies, following scrape, attachments, host resolvers beyond unmask, and full profile scrape always call `ensure_sidecar` — the first such action spawns the Node sidecar even when HTTP mode is on. `get_thread_watch_state` is also sidecar-only until f95-api grows that endpoint (watched list / watch / unwatch already go through the API).
+
 ---
 
 ## Build
