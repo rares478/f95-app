@@ -64,6 +64,20 @@ impl F95ApiClient {
         self.decode_response(response).await
     }
 
+    /// DELETE `path` and deserialize the JSON response.
+    pub async fn delete_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, AppError> {
+        let url = self.url(path);
+        let response = self
+            .http
+            .delete(&url)
+            .header(TOKEN_HEADER, &self.token)
+            .header(REQUEST_ID_HEADER, new_request_id())
+            .send()
+            .await
+            .map_err(|e| AppError::Protocol(format!("f95-api DELETE {path}: {e}")))?;
+        self.decode_response(response).await
+    }
+
     fn url(&self, path: &str) -> String {
         let path = if path.starts_with('/') {
             path.to_string()

@@ -1,6 +1,6 @@
 use super::state::{ensure_f95_api, ensure_sidecar, AppState};
 use crate::error::AppError;
-use crate::f95_api::{config::use_f95_api, game as api_game};
+use crate::f95_api::{config::use_f95_api, game as api_game, methods as api};
 use serde_json::{json, Value};
 use tauri::State;
 
@@ -107,6 +107,10 @@ pub async fn get_watched_threads(
     state: State<'_, AppState>,
     page: Option<u32>,
 ) -> Result<Value, AppError> {
+    if use_f95_api() {
+        let client = ensure_f95_api(&state).await?;
+        return api::get_watched_threads(&client, page).await;
+    }
     let client = ensure_sidecar(&state).await?;
     let mut params = serde_json::Map::new();
     if let Some(p) = page {
@@ -115,6 +119,11 @@ pub async fn get_watched_threads(
     client.get_watched_threads(params).await
 }
 
+/// Thread watch-state probe.
+///
+/// f95-api MVP has no `GET /v1/watch/{id}/state` (or equivalent). Even when
+/// `USE_F95_API` is on, this command stays on the Node sidecar until the API
+/// grows that endpoint — do not derive from paginated watched-list membership.
 #[tauri::command]
 pub async fn get_thread_watch_state(
     state: State<'_, AppState>,
@@ -131,6 +140,10 @@ pub async fn watch_thread(
     state: State<'_, AppState>,
     thread_id: String,
 ) -> Result<Value, AppError> {
+    if use_f95_api() {
+        let client = ensure_f95_api(&state).await?;
+        return api::watch_thread(&client, &thread_id).await;
+    }
     let client = ensure_sidecar(&state).await?;
     client.watch_thread(&thread_id).await
 }
@@ -140,6 +153,10 @@ pub async fn unwatch_thread(
     state: State<'_, AppState>,
     thread_id: String,
 ) -> Result<Value, AppError> {
+    if use_f95_api() {
+        let client = ensure_f95_api(&state).await?;
+        return api::unwatch_thread(&client, &thread_id).await;
+    }
     let client = ensure_sidecar(&state).await?;
     client.unwatch_thread(&thread_id).await
 }

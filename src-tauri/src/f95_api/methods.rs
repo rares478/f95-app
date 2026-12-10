@@ -222,6 +222,80 @@ pub async fn sam_options(
     client.get_json(&path).await
 }
 
+// --- Alerts + watch ---------------------------------------------------------
+
+/// Path for `GET /v1/alerts/popup`.
+pub fn alerts_popup_path() -> &'static str {
+    "/v1/alerts/popup"
+}
+
+/// Path for `GET /v1/alerts` with optional `page`.
+pub fn alerts_list_path(page: Option<u32>) -> String {
+    match page {
+        Some(p) => format!("/v1/alerts?page={p}"),
+        None => "/v1/alerts".to_string(),
+    }
+}
+
+/// Path for `GET /v1/watch/threads` with optional `page`.
+pub fn watched_threads_path(page: Option<u32>) -> String {
+    match page {
+        Some(p) => format!("/v1/watch/threads?page={p}"),
+        None => "/v1/watch/threads".to_string(),
+    }
+}
+
+/// Path for `POST|DELETE /v1/watch/{id}`.
+pub fn watch_thread_path(thread_id: &str) -> String {
+    format!("/v1/watch/{thread_id}")
+}
+
+/// Same path as watch; used by DELETE.
+pub fn unwatch_thread_path(thread_id: &str) -> String {
+    watch_thread_path(thread_id)
+}
+
+/// `GET /v1/alerts/popup` — pass-through JSON `Value`.
+pub async fn fetch_alerts_popup(
+    client: &F95ApiClient,
+) -> Result<serde_json::Value, AppError> {
+    client.get_json(alerts_popup_path()).await
+}
+
+/// `GET /v1/alerts?page=` — pass-through JSON `Value`.
+pub async fn fetch_alerts_list(
+    client: &F95ApiClient,
+    page: Option<u32>,
+) -> Result<serde_json::Value, AppError> {
+    client.get_json(&alerts_list_path(page)).await
+}
+
+/// `GET /v1/watch/threads?page=` — pass-through JSON `Value`.
+pub async fn get_watched_threads(
+    client: &F95ApiClient,
+    page: Option<u32>,
+) -> Result<serde_json::Value, AppError> {
+    client.get_json(&watched_threads_path(page)).await
+}
+
+/// `POST /v1/watch/{id}` — pass-through JSON `Value`.
+pub async fn watch_thread(
+    client: &F95ApiClient,
+    thread_id: &str,
+) -> Result<serde_json::Value, AppError> {
+    client
+        .post_json(&watch_thread_path(thread_id), &serde_json::json!({}))
+        .await
+}
+
+/// `DELETE /v1/watch/{id}` — pass-through JSON `Value`.
+pub async fn unwatch_thread(
+    client: &F95ApiClient,
+    thread_id: &str,
+) -> Result<serde_json::Value, AppError> {
+    client.delete_json(&unwatch_thread_path(thread_id)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,5 +360,41 @@ mod tests {
         });
         let q = sam_filters_query(&filters);
         assert_eq!(q, "category=mods");
+    }
+
+    #[test]
+    fn alerts_popup_path_is_fixed() {
+        assert_eq!(alerts_popup_path(), "/v1/alerts/popup");
+    }
+
+    #[test]
+    fn alerts_list_path_omits_page_when_none() {
+        assert_eq!(alerts_list_path(None), "/v1/alerts");
+    }
+
+    #[test]
+    fn alerts_list_path_includes_page() {
+        assert_eq!(alerts_list_path(Some(3)), "/v1/alerts?page=3");
+    }
+
+    #[test]
+    fn watched_threads_path_omits_page_when_none() {
+        assert_eq!(watched_threads_path(None), "/v1/watch/threads");
+    }
+
+    #[test]
+    fn watched_threads_path_includes_page() {
+        assert_eq!(watched_threads_path(Some(2)), "/v1/watch/threads?page=2");
+    }
+
+    #[test]
+    fn watch_thread_path_encodes_id() {
+        assert_eq!(watch_thread_path("12345"), "/v1/watch/12345");
+    }
+
+    #[test]
+    fn unwatch_thread_path_matches_watch_path() {
+        assert_eq!(unwatch_thread_path("99"), watch_thread_path("99"));
+        assert_eq!(unwatch_thread_path("99"), "/v1/watch/99");
     }
 }
