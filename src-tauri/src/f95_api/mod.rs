@@ -1,0 +1,4 @@
+//! Local f95-api HTTP integration (flagged behind `USE_F95_API`).
+#![allow(dead_code)] // wired by later tasks (client / spawn / command branching)
+
+pub mod config;

@@ -7,6 +7,7 @@ mod download;
 mod error;
 mod extract_jobs;
 mod extraction;
+mod f95_api;
 mod game_window;
 mod gdrive;
 mod launch_path;
