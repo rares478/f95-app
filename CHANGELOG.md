@@ -15,6 +15,11 @@ together when cutting a release:
 
 ## [Unreleased]
 
+## [1.10.2] - 2026-12-11
+
+### Fixed
+- F95 `/dl/` download unmask: honor interstitial `data-wait` (often 5s) instead of a fixed 2.2s delay, and retry once when the continue POST returns another check page / “too soon” response so gated hoster links resolve again.
+
 ## [1.10.1] - 2026-11-15
 
 ### Fixed
