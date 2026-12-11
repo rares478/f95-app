@@ -73,6 +73,23 @@ pub async fn login(client: &F95ApiClient, username: &str, password: &str) -> Res
     Ok(())
 }
 
+#[derive(Serialize)]
+struct ImportCookiesBody<'a> {
+    #[serde(rename = "cookieHeader")]
+    cookie_header: &'a str,
+}
+
+/// `POST /v1/auth/import-cookies` — adopt an XF session harvested from WebView2.
+pub async fn import_cookies(client: &F95ApiClient, cookie_header: &str) -> Result<(), AppError> {
+    let _: serde_json::Value = client
+        .post_json(
+            "/v1/auth/import-cookies",
+            &ImportCookiesBody { cookie_header },
+        )
+        .await?;
+    Ok(())
+}
+
 /// `POST /v1/auth/logout`.
 pub async fn logout(client: &F95ApiClient) -> Result<(), AppError> {
     let _: OkBody = client.post_json("/v1/auth/logout", &serde_json::json!({})).await?;
